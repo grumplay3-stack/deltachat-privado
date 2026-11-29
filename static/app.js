@@ -3106,6 +3106,7 @@
   let ytPlayer = null;
   let ytPlayerReady = false;
   let ytRadioVideoId = null;
+  let ytCreatingForId = null;
   let ytRadioMuted = false;
   let radioNeedsUserGesture = false;
   let radioLastPlayingState = false;
@@ -3229,6 +3230,7 @@
     ytPlayer = null;
     ytPlayerReady = false;
     ytRadioVideoId = null;
+    ytCreatingForId = null;
     radioFallbackIframe = false;
     const host = $("xat-radio-yt-host");
     if (host) {
@@ -3237,23 +3239,54 @@
     }
   }
 
+  function updateVolSliderFill(vol) {
+    const volEl = $("radio-volume");
+    if (!volEl) return;
+    const pct = Math.max(0, Math.min(100, Math.round((Number.isFinite(vol) ? vol : 0.7) * 100)));
+    volEl.style.setProperty("--vol-pct", `${pct}%`);
+    volEl.title = `Volumen Radio: ${pct}%`;
+  }
+
   function applyLocalVolumeToPlayers() {
     const volEl = $("radio-volume");
-    const vol = volEl ? parseFloat(volEl.value) : 0.7;
+    const rawVal = volEl ? parseFloat(volEl.value) : 0.7;
+    const vol = Number.isFinite(rawVal) ? Math.max(0, Math.min(1, rawVal)) : 0.7;
+    const pct = Math.round(vol * 100);
+    const shouldMute = ytRadioMuted || pct <= 0;
+    updateVolSliderFill(vol);
+
+    try {
+      localStorage.setItem("dc_radio_volume", String(vol));
+    } catch {}
+
+    const btnMute = $("btn-radio-mute");
+    if (btnMute) {
+      btnMute.textContent = shouldMute ? "🔇" : pct < 40 ? "🔉" : "🔊";
+    }
+
     const audio = $("xat-radio-audio");
     if (audio) {
       audio.volume = vol;
-      audio.muted = ytRadioMuted;
+      audio.muted = shouldMute;
     }
+
     if (ytPlayer && ytPlayerReady) {
       try {
-        ytPlayer.setVolume(Math.round(vol * 100));
-        if (ytRadioMuted) ytPlayer.mute();
-        else ytPlayer.unMute();
+        if (typeof ytPlayer.setVolume === "function") {
+          ytPlayer.setVolume(pct);
+        }
+        const currentlyMuted = typeof ytPlayer.isMuted === "function" ? ytPlayer.isMuted() : null;
+        if (shouldMute) {
+          if (currentlyMuted !== true && typeof ytPlayer.mute === "function") {
+            ytPlayer.mute();
+          }
+        } else if (currentlyMuted !== false && typeof ytPlayer.unMute === "function") {
+          ytPlayer.unMute();
+        }
       } catch {}
     } else if (radioFallbackIframe) {
-      sendYouTubeCommand("setVolume", [Math.round(vol * 100)]);
-      sendYouTubeCommand(ytRadioMuted ? "mute" : "unMute");
+      sendYouTubeCommand("setVolume", [pct]);
+      sendYouTubeCommand(shouldMute ? "mute" : "unMute");
     }
   }
 
@@ -3288,9 +3321,15 @@
     const host = $("xat-radio-yt-host");
     if (!host || !ytId) return;
 
+    if (ytCreatingForId === ytId) return;
+    ytCreatingForId = ytId;
+
     const apiLoaded = await ensureYouTubeAPI();
+    if (ytCreatingForId !== ytId) return;
+    ytCreatingForId = null;
+
     if (!apiLoaded || !(window.YT && window.YT.Player)) {
-      // Fallback iframe si YouTube IFrame API no cargó (ej. entorno sin internet)
+      // Fallback iframe si YouTube IFrame API no cargó (ej. entorno sin internet o adblocker)
       ytRadioVideoId = ytId;
       radioFallbackIframe = true;
       ytPlayer = null;
@@ -3302,6 +3341,15 @@
       const startSec = Math.floor(getExpectedRadioPos() || 0);
       const startParam = !radioState.is_live && startSec > 0 ? `&start=${startSec}` : "";
       host.innerHTML = `<iframe id="xat-radio-yt-iframe" src="https://www.youtube.com/embed/${ytId}?enablejsapi=1&autoplay=${autoplayWanted ? 1 : 0}&playsinline=1${startParam}${originParam}" allow="autoplay; encrypted-media" tabindex="-1"></iframe>`;
+      const fbIfr = $("xat-radio-yt-iframe");
+      if (fbIfr) {
+        fbIfr.addEventListener("load", () => {
+          try {
+            fbIfr.contentWindow.postMessage(JSON.stringify({ event: "listening" }), "*");
+          } catch {}
+          applyLocalVolumeToPlayers();
+        });
+      }
       return;
     }
 
@@ -3765,16 +3813,64 @@
     if (btnRadioMute) {
       btnRadioMute.addEventListener("click", () => {
         ytRadioMuted = !ytRadioMuted;
-        btnRadioMute.textContent = ytRadioMuted ? "🔇" : "🔊";
         applyLocalVolumeToPlayers();
       });
     }
 
     const radioVol = $("radio-volume");
     if (radioVol) {
-      radioVol.addEventListener("input", () => {
+      const savedVol = parseFloat(localStorage.getItem("dc_radio_volume") || "");
+      if (Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 1) {
+        radioVol.value = String(savedVol);
+      }
+      updateVolSliderFill(parseFloat(radioVol.value));
+
+      const applyVolFromEl = () => {
+        const v = parseFloat(radioVol.value);
+        if (Number.isFinite(v) && v > 0 && ytRadioMuted) {
+          ytRadioMuted = false;
+        }
         applyLocalVolumeToPlayers();
-      });
+      };
+
+      radioVol.addEventListener("input", applyVolFromEl);
+      radioVol.addEventListener("change", applyVolFromEl);
+
+      // Soporte táctil fluido garantizado en Android / iOS para que la barra y el thumb siempre sigan el dedo
+      const updateSliderFromTouchX = (clientX) => {
+        const rect = radioVol.getBoundingClientRect();
+        if (!rect || rect.width <= 0) return;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const stepped = Math.round(ratio / 0.05) * 0.05;
+        radioVol.value = String(Math.max(0, Math.min(1, Number(stepped.toFixed(2)))));
+        applyVolFromEl();
+      };
+
+      let touchDraggingVol = false;
+      radioVol.addEventListener(
+        "touchstart",
+        (e) => {
+          if (!e.touches || e.touches.length === 0) return;
+          touchDraggingVol = true;
+          e.preventDefault();
+          updateSliderFromTouchX(e.touches[0].clientX);
+        },
+        { passive: false }
+      );
+      radioVol.addEventListener(
+        "touchmove",
+        (e) => {
+          if (!touchDraggingVol || !e.touches || e.touches.length === 0) return;
+          e.preventDefault();
+          updateSliderFromTouchX(e.touches[0].clientX);
+        },
+        { passive: false }
+      );
+      const endTouchVol = () => {
+        touchDraggingVol = false;
+      };
+      radioVol.addEventListener("touchend", endTouchVol);
+      radioVol.addEventListener("touchcancel", endTouchVol);
     }
 
     const btnToggleVideo = $("btn-radio-toggle-video");
@@ -3945,7 +4041,9 @@
       });
     }
 
-    fetchRadioState();
+    if (!state.token) {
+      fetchRadioState();
+    }
   }
 
   // Inicializar componentes xat

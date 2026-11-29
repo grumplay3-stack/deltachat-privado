@@ -333,6 +333,16 @@ class SetRadioRequest(BaseModel):
     url: str = Field(default="", max_length=500)
     title: str = Field(default="ConectFm", max_length=100)
     active: bool = True
+    is_live: Optional[bool] = None
+    is_playing: Optional[bool] = None
+    position_sec: Optional[float] = None
+
+
+class ControlRadioRequest(BaseModel):
+    action: str = Field(pattern="^(play|pause|seek|sync_meta)$")
+    position_sec: Optional[float] = None
+    duration_sec: Optional[float] = None
+    is_live: Optional[bool] = None
 
 
 # --- AUTH DEPENDENCIES ---
@@ -799,7 +809,28 @@ async def get_radio_stream():
 async def admin_set_radio_stream(
     payload: SetRadioRequest, admin: dict[str, Any] = Depends(require_admin)
 ):
-    res = database.set_radio_stream(url=payload.url, title=payload.title, active=payload.active)
+    res = database.set_radio_stream(
+        url=payload.url,
+        title=payload.title,
+        active=payload.active,
+        is_live=payload.is_live,
+        is_playing=payload.is_playing,
+        position_sec=payload.position_sec,
+    )
+    await manager.broadcast_json({"type": "radio_updated", "radio": res})
+    return res
+
+
+@app.post("/api/admin/radio/control")
+async def admin_control_radio_stream(
+    payload: ControlRadioRequest, admin: dict[str, Any] = Depends(require_admin)
+):
+    res = database.control_radio_stream(
+        action=payload.action,
+        position_sec=payload.position_sec,
+        duration_sec=payload.duration_sec,
+        is_live=payload.is_live,
+    )
     await manager.broadcast_json({"type": "radio_updated", "radio": res})
     return res
 

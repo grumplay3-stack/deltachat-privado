@@ -216,6 +216,21 @@ def init_db() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO system_settings (key, value) VALUES ('radio_active', '0')",
         )
+        conn.execute(
+            "INSERT OR IGNORE INTO system_settings (key, value) VALUES ('radio_is_playing', '0')",
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO system_settings (key, value) VALUES ('radio_is_live', '0')",
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO system_settings (key, value) VALUES ('radio_position_sec', '0')",
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO system_settings (key, value) VALUES ('radio_duration_sec', '0')",
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO system_settings (key, value) VALUES ('radio_updated_at', '0')",
+        )
 
 
 def _migrate_remove_legacy_user_fks(conn: sqlite3.Connection) -> None:
@@ -1351,43 +1366,139 @@ def reset_all_messages_for_new_month(new_ym: str) -> list[str]:
 
 # --- RADIO STREAM SETTINGS ---
 
+def _detect_is_live_url(url: str) -> bool:
+    u = (url or "").lower()
+    return "/live/" in u or "live_stream" in u
+
+
+def _upsert_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO system_settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def _format_radio_dict(data: dict[str, str]) -> dict[str, Any]:
+    def _to_float(val: Any, default: float = 0.0) -> float:
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "title": data.get("radio_stream_title", "ConectFm"),
+        "url": data.get("radio_stream_url", ""),
+        "active": data.get("radio_active", "0") in ("1", "true", "True"),
+        "is_playing": data.get("radio_is_playing", "0") in ("1", "true", "True"),
+        "is_live": data.get("radio_is_live", "0") in ("1", "true", "True"),
+        "position_sec": max(0.0, _to_float(data.get("radio_position_sec", "0"))),
+        "duration_sec": max(0.0, _to_float(data.get("radio_duration_sec", "0"))),
+        "updated_at": _to_float(data.get("radio_updated_at", "0")),
+        "server_now": time.time(),
+    }
+
+
 def get_radio_stream() -> dict[str, Any]:
-    """Retrieve current shared radio stream configuration."""
+    """Retrieve current shared synchronized radio stream configuration."""
     with get_conn() as conn:
         rows = conn.execute("SELECT key, value FROM system_settings WHERE key LIKE 'radio_%'").fetchall()
         data = {r["key"]: r["value"] for r in rows}
-        return {
-            "title": data.get("radio_stream_title", "ConectFm"),
-            "url": data.get("radio_stream_url", ""),
-            "active": data.get("radio_active", "0") in ("1", "true", "True"),
-        }
+        return _format_radio_dict(data)
 
 
-def set_radio_stream(url: str, title: str = "ConectFm", active: bool = True) -> dict[str, Any]:
-    """Set the radio stream URL, station title, and active state (Admin only)."""
+def set_radio_stream(
+    url: str,
+    title: str = "ConectFm",
+    active: bool = True,
+    is_live: Optional[bool] = None,
+    is_playing: Optional[bool] = None,
+    position_sec: Optional[float] = None,
+) -> dict[str, Any]:
+    """Set the radio stream URL, station title, active state, and live sync metadata (Admin only)."""
     clean_title = (title or "ConectFm").strip()
     clean_url = (url or "").strip()
+    now = time.time()
     with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO system_settings (key, value) VALUES ('radio_stream_title', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (clean_title,),
+        rows = conn.execute("SELECT key, value FROM system_settings WHERE key LIKE 'radio_%'").fetchall()
+        old = {r["key"]: r["value"] for r in rows}
+        url_changed = old.get("radio_stream_url", "") != clean_url
+
+        resolved_live = is_live if is_live is not None else _detect_is_live_url(clean_url)
+        resolved_playing = (
+            bool(is_playing)
+            if is_playing is not None
+            else bool(active and clean_url)
         )
-        conn.execute(
-            "INSERT INTO system_settings (key, value) VALUES ('radio_stream_url', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (clean_url,),
-        )
-        conn.execute(
-            "INSERT INTO system_settings (key, value) VALUES ('radio_active', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            ("1" if active else "0",),
-        )
-    return {
-        "title": clean_title,
-        "url": clean_url,
-        "active": bool(active),
-    }
+        if position_sec is not None:
+            resolved_pos = max(0.0, float(position_sec))
+        elif url_changed:
+            resolved_pos = 0.0
+        else:
+            try:
+                resolved_pos = max(0.0, float(old.get("radio_position_sec", "0")))
+            except (TypeError, ValueError):
+                resolved_pos = 0.0
+
+        resolved_dur = 0.0 if url_changed else max(0.0, float(old.get("radio_duration_sec", "0") or 0))
+
+        _upsert_setting(conn, "radio_stream_title", clean_title)
+        _upsert_setting(conn, "radio_stream_url", clean_url)
+        _upsert_setting(conn, "radio_active", "1" if active else "0")
+        _upsert_setting(conn, "radio_is_playing", "1" if (active and clean_url and resolved_playing) else "0")
+        _upsert_setting(conn, "radio_is_live", "1" if resolved_live else "0")
+        _upsert_setting(conn, "radio_position_sec", f"{resolved_pos:.3f}")
+        _upsert_setting(conn, "radio_duration_sec", f"{resolved_dur:.3f}")
+        _upsert_setting(conn, "radio_updated_at", f"{now:.3f}")
+
+        rows_after = conn.execute("SELECT key, value FROM system_settings WHERE key LIKE 'radio_%'").fetchall()
+        return _format_radio_dict({r["key"]: r["value"] for r in rows_after})
+
+
+def control_radio_stream(
+    action: str,
+    position_sec: Optional[float] = None,
+    duration_sec: Optional[float] = None,
+    is_live: Optional[bool] = None,
+) -> dict[str, Any]:
+    """Update synchronized radio playback state (play, pause, seek, sync_meta) by Admin."""
+    now = time.time()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT key, value FROM system_settings WHERE key LIKE 'radio_%'").fetchall()
+        cur = _format_radio_dict({r["key"]: r["value"] for r in rows})
+
+        cur_pos = cur["position_sec"]
+        if cur["is_playing"] and not cur["is_live"] and cur["updated_at"] > 0:
+            cur_pos += max(0.0, now - cur["updated_at"])
+
+        new_playing = cur["is_playing"]
+        new_pos = max(0.0, float(position_sec)) if position_sec is not None else cur_pos
+        new_dur = max(0.0, float(duration_sec)) if duration_sec is not None else cur["duration_sec"]
+        new_live = is_live if is_live is not None else cur["is_live"]
+        update_ts = True
+
+        if action == "play":
+            if cur["active"] and cur["url"]:
+                new_playing = True
+        elif action == "pause":
+            new_playing = False
+        elif action == "seek":
+            if new_dur > 0:
+                new_pos = min(new_pos, new_dur)
+        elif action == "sync_meta":
+            update_ts = False
+
+        _upsert_setting(conn, "radio_is_playing", "1" if new_playing else "0")
+        _upsert_setting(conn, "radio_is_live", "1" if new_live else "0")
+        if position_sec is not None or action in ("pause", "seek", "play"):
+            _upsert_setting(conn, "radio_position_sec", f"{new_pos:.3f}")
+        if duration_sec is not None:
+            _upsert_setting(conn, "radio_duration_sec", f"{new_dur:.3f}")
+        if update_ts:
+            _upsert_setting(conn, "radio_updated_at", f"{now:.3f}")
+
+        rows_after = conn.execute("SELECT key, value FROM system_settings WHERE key LIKE 'radio_%'").fetchall()
+        return _format_radio_dict({r["key"]: r["value"] for r in rows_after})
 
 
 # --- POLLS (ENCUESTAS) ---

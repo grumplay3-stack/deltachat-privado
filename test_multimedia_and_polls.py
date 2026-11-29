@@ -179,6 +179,56 @@ def test_radio_stream_settings():
     # Check updated GET
     r_check = client.get("/api/radio")
     assert r_check.json()["title"] == "Radio Delta FM"
+    assert r_check.json()["is_playing"] is True
+
+    # Non-admin cannot control radio (pause/seek)
+    r_ctrl_forbidden = client.post(
+        "/api/admin/radio/control",
+        headers={"Authorization": f"Bearer {user_tok}"},
+        json={"action": "pause", "position_sec": 12.0},
+    )
+    assert r_ctrl_forbidden.status_code == 403
+
+    # Admin pauses at 42.5s
+    r_pause = client.post(
+        "/api/admin/radio/control",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={"action": "pause", "position_sec": 42.5, "duration_sec": 200.0},
+    )
+    assert r_pause.status_code == 200
+    assert r_pause.json()["is_playing"] is False
+    assert abs(r_pause.json()["position_sec"] - 42.5) < 0.1
+
+    # Admin seeks forward to 105s and resumes
+    r_seek = client.post(
+        "/api/admin/radio/control",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={"action": "seek", "position_sec": 105.0},
+    )
+    assert r_seek.status_code == 200
+    assert abs(r_seek.json()["position_sec"] - 105.0) < 0.1
+
+    r_play = client.post(
+        "/api/admin/radio/control",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={"action": "play"},
+    )
+    assert r_play.status_code == 200
+    assert r_play.json()["is_playing"] is True
+
+    # Admin sets YouTube Live stream
+    r_yt_live = client.post(
+        "/api/admin/radio",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={
+            "url": "https://www.youtube.com/live/jfKfPfyJRdk",
+            "title": "Lofi Live",
+            "active": True,
+        },
+    )
+    assert r_yt_live.status_code == 200
+    assert r_yt_live.json()["is_live"] is True
+    assert r_yt_live.json()["is_playing"] is True
 
 
 def test_media_upload_video_and_audio():

@@ -284,7 +284,7 @@
           <!-- CONTENEDOR PRINCIPAL DEL CHAT XAT -->
           <div class="xat-widget-container">
 
-            <!-- REPRODUCTOR DE RADIO DEL ADMIN / ESTILO XAT CONECTFM -->
+            <!-- REPRODUCTOR DE RADIO SINCRONIZADA (ADMIN CONTROLA / USUARIOS ESCUCHAN Y AJUSTAN VOLUMEN) -->
             <div id="xat-radio-bar" class="xat-radio-bar">
               <div class="xat-radio-left">
                 <span class="xat-radio-icon">📻</span>
@@ -294,13 +294,24 @@
                 </div>
               </div>
               <div class="xat-radio-actions">
-                <button type="button" id="btn-radio-play" class="btn-radio-ctrl" title="Escuchar Radio">▶</button>
-                <button type="button" id="btn-radio-mute" class="btn-radio-ctrl" title="Silenciar">🔊</button>
+                <button type="button" id="btn-radio-listen" class="btn-radio-ctrl btn-radio-listen hidden" title="Activar sonido de la radio">🔊 Escuchar</button>
+                <button type="button" id="btn-radio-back" class="btn-radio-ctrl hidden" title="Retroceder 10s (Admin)">⏪</button>
+                <button type="button" id="btn-radio-play" class="btn-radio-ctrl hidden" title="Reproducir / Pausar para todos (Admin)">▶</button>
+                <button type="button" id="btn-radio-fwd" class="btn-radio-ctrl hidden" title="Adelantar 10s (Admin)">⏩</button>
+                <button type="button" id="btn-radio-mute" class="btn-radio-ctrl" title="Silenciar localmente">🔊</button>
                 <input type="range" id="radio-volume" min="0" max="1" step="0.05" value="0.7" class="xat-vol-slider" title="Volumen Radio" />
+                <button type="button" id="btn-radio-toggle-video" class="btn-radio-ctrl hidden" title="Ver/Ocultar reproductor YouTube">📺</button>
                 <button type="button" id="btn-admin-radio" class="btn-radio-ctrl hidden" title="Ajustes de Radio (Admin)">⚙️</button>
               </div>
+              <div id="xat-radio-timeline" class="xat-radio-timeline hidden">
+                <span id="radio-time-cur" class="mono-xs">0:00</span>
+                <input type="range" id="radio-seek-slider" min="0" max="100" step="1" value="0" class="xat-seek-slider" title="Adelantar / Atrasar canción (Admin)" />
+                <span id="radio-time-dur" class="mono-xs">0:00</span>
+              </div>
               <audio id="xat-radio-audio" preload="none"></audio>
-              <div id="xat-radio-yt-host" class="xat-radio-yt-host" aria-hidden="true"></div>
+              <div id="xat-radio-yt-host" class="xat-radio-yt-host" aria-hidden="true">
+                <div id="xat-radio-yt-player"></div>
+              </div>
               <div class="search-wrap">
                 <input type="search" id="search-input" placeholder="Buscar texto o #fotos..." />
                 <button type="button" id="btn-filter-media" class="btn-chip" title="Ver solo fotos">📷 Fotos</button>
@@ -820,8 +831,12 @@
           <input type="text" id="admin-radio-title-input" required maxlength="100" placeholder="ej. ConectFm / Delta Retro" value="ConectFm" />
         </label>
         <label>
-          Enlace de YouTube o Stream de Audio (YouTube, MP3, AAC, Icecast, etc.)
-          <input type="url" id="admin-radio-url-input" placeholder="https://www.youtube.com/watch?v=... o https://stream..." />
+          Enlace de YouTube, Live de YouTube o Stream de Audio (MP3, AAC, Icecast, etc.)
+          <input type="text" id="admin-radio-url-input" placeholder="https://www.youtube.com/watch?v=... o /live/..." />
+        </label>
+        <label class="hd-toggle">
+          <input type="checkbox" id="admin-radio-live-chk" />
+          <span>🔴 Es un Live de YouTube / Radio en vivo (al reanudar salta al instante actual)</span>
         </label>
         <label class="hd-toggle">
           <input type="checkbox" id="admin-radio-active-chk" checked />
